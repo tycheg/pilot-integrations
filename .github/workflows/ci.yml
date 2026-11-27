@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: reasonr and reasonrd
+        run: make tools && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: the model of the pinned version
+        run: make deps
+      - name: gofmt
+        run: make fmt-check
+      - name: vet
+        run: make vet
+      - name: staticcheck
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
+          make lint
+      - name: test
+        run: make test-race
