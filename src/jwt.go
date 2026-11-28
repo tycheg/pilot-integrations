@@ -53,10 +53,18 @@ func (k *keys) get(ctx context.Context, kid string) (*ecdsa.PublicKey, error) {
 	for _, j := range set.Keys {
 		x, errX := base64.RawURLEncoding.DecodeString(j.X)
 		y, errY := base64.RawURLEncoding.DecodeString(j.Y)
-		if j.Kty != "EC" || j.Crv != "P-256" || errX != nil || errY != nil {
+		if j.Kty != "EC" || j.Crv != "P-256" || errX != nil || errY != nil || len(x) > 32 || len(y) > 32 {
 			continue
 		}
-		k.byID[j.Kid] = &ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}
+		point := make([]byte, 65) // uncompressed: 0x04, x, y — 32 bytes each
+		point[0] = 4
+		copy(point[33-len(x):33], x)
+		copy(point[65-len(y):], y)
+		key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+		if err != nil {
+			continue
+		}
+		k.byID[j.Kid] = key
 	}
 	if key := k.byID[kid]; key != nil {
 		return key, nil
