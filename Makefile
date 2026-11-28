@@ -3,8 +3,8 @@ GO ?= go
 # service is built against: pilot-model at the tag MODEL, checked out by
 # make deps into .deps/pilot-model with its modules in the module cache.
 # PILOT_MODEL=<a checkout of pilot-model> takes another one.
-REASONR ?= v0.1.0
-MODEL ?= v0.1.0
+REASONR ?= v0.2.0
+MODEL ?= v0.2.0
 PILOT_MODEL ?= .deps/pilot-model
 export PILOT_MODEL := $(abspath $(PILOT_MODEL))
 
