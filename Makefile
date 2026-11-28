@@ -3,8 +3,10 @@ GO ?= go
 # service is built against: pilot-model at the tag MODEL, checked out by
 # make deps into .deps/pilot-model with its modules in the module cache.
 # PILOT_MODEL=<a checkout of pilot-model> takes another one.
-REASONR ?= v0.2.0
-MODEL ?= v0.2.0
+# reasonr from reasonr-compiler at COMPILER, reasonrd from reasonr-dist at REASONR.
+COMPILER ?= v0.2.0
+REASONR ?= v0.2.2
+MODEL ?= v0.2.1
 PILOT_MODEL ?= .deps/pilot-model
 export PILOT_MODEL := $(abspath $(PILOT_MODEL))
 
@@ -21,7 +23,7 @@ deps:
 	cd "$(PILOT_MODEL)" && reasonr mod download
 
 tools:
-	$(GO) install github.com/tycheg/reasonr-compiler/cmd/reasonr@$(REASONR)
+	$(GO) install github.com/tycheg/reasonr-compiler/cmd/reasonr@$(COMPILER)
 	$(GO) install github.com/tycheg/reasonr-dist/cmd/reasonrd@$(REASONR)
 
 fmt-check:
