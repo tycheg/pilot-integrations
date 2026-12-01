@@ -4,9 +4,9 @@ GO ?= go
 # make deps into .deps/pilot-model with its modules in the module cache.
 # PILOT_MODEL=<a checkout of pilot-model> takes another one.
 # reasonr from reasonr-compiler at COMPILER, reasonrd from reasonr-dist at REASONR.
-COMPILER ?= v0.2.0
-REASONR ?= v0.2.2
-MODEL ?= v0.2.1
+COMPILER ?= v0.3.2
+REASONR ?= v0.3.0
+MODEL ?= v0.3.0
 PILOT_MODEL ?= .deps/pilot-model
 export PILOT_MODEL := $(abspath $(PILOT_MODEL))
 
