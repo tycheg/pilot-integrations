@@ -23,18 +23,27 @@ type Reply struct {
 // canonical JSON (RFC §31.3). nil — the system has nothing to answer.
 type Handler func(ctx context.Context, body []byte) (*Reply, error)
 
+// QueryHandler answers an engine's external query (compiler plan 0026):
+// body is the arguments in canonical JSON, the result is the answer, which
+// the engine decodes by the query's result type.
+type QueryHandler func(ctx context.Context, body []byte) (any, error)
+
 // Service is an integration service by the engine contract (RFC §18,
-// reasonrd openapi --integrations): POST /requests/{System}/{request} with
-// the engine's JWT. A request is accepted at once (202) and runs in the
-// background; the answer is a model API command with the system's token.
+// reasonrd openapi --integrations), both with the engine's JWT:
+//   - POST /requests/{System}/{request}: a request is accepted at once
+//     (202) and runs in the background; the answer is a model API command
+//     with the system's token;
+//   - POST /queries/{System}/{query}: an external query, answered at once
+//     in JSON (compiler plan 0026).
 type Service struct {
 	Engine string // the engine API address
 	Secret []byte // the shared secret of the engine's auth: jwt — signing system tokens
 	// TestAuth: answer the engine in test mode (reasonrd dev):
 	// Authorization: Test role=<role>, tenant=<tenant> instead of a token.
 	TestAuth bool
-	Roles    map[string]string  // system → its role in the model
-	Handlers map[string]Handler // "System/request" → handler
+	Roles    map[string]string       // system → its role in the model
+	Handlers map[string]Handler      // "System/request" → handler
+	Queries  map[string]QueryHandler // "System/query" → handler
 	Log      *slog.Logger
 
 	once   sync.Once
@@ -53,6 +62,7 @@ func (s *Service) init() {
 		s.seen = map[string]bool{}
 		s.mux = http.NewServeMux()
 		s.mux.HandleFunc("POST /requests/{system}/{request}", s.request)
+		s.mux.HandleFunc("POST /queries/{system}/{query}", s.query)
 		s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	})
 }
@@ -94,6 +104,41 @@ func (s *Service) request(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	go s.run(system, name, tenant, h, body)
+}
+
+// query answers an external query of the engine: its JWT is the engine's,
+// for the system and the tenant of the call.
+func (s *Service) query(w http.ResponseWriter, r *http.Request) {
+	system, name := r.PathValue("system"), r.PathValue("query")
+	h := s.Queries[system+"/"+name]
+	if h == nil {
+		http.Error(w, "unknown query "+system+"/"+name, http.StatusNotFound)
+		return
+	}
+	tenant := r.Header.Get("X-Reasonr-Tenant")
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	claims, err := s.keys.verify(r.Context(), token, system)
+	if err == nil && claims["tenant"] != tenant {
+		err = fmt.Errorf("the tenant %q does not match the JWT", tenant)
+	}
+	if err != nil {
+		s.Log.Warn("an engine query is rejected", "system", system, "query", name, "err", err)
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	out, err := h(r.Context(), body)
+	if err != nil {
+		s.Log.Error("the query failed", "system", system, "query", name, "err", err)
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
 }
 
 // run runs a request and sends the answer; an answer the engine did not

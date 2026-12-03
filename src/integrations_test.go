@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -21,38 +22,37 @@ import (
 	"time"
 )
 
-// TestRide: the taxi model (pilot-model of the version make deps checks out,
-// or PILOT_MODEL — a checkout of it) on the reasonrd engine with
-// this integration service instead of fakes — an order finds a driver, and
-// the ride is paid. jwt is the ../engine.yaml configuration (HS256 tokens),
-// dev is reasonrd dev --integrations and the service's --test-auth. It needs
+// TestRide: the Fareline model (pilot-model of the version make deps
+// checks out, or PILOT_MODEL — a checkout of it) on the reasonrd engine
+// with this integration service instead of fakes, on stubs of Photon and
+// OSRM — an operator books a ride, and its addresses, route and fare come
+// from the map. jwt is the ../engine.yaml configuration (HS256 tokens), dev
+// is reasonrd dev --integrations and the service's --test-auth. It needs
 // reasonrd in PATH (or REASONRD — the path to it).
 func TestRide(t *testing.T) {
 	bin := reasonrd(t)
 	src := model(t)
-	d1, c1 := "00000000-0000-0000-0000-0000000000d1", "00000000-0000-0000-0000-0000000000c1"
+	photon, osrm := photonStub(t, nil), osrmStub(t)
+	defer photon.Close()
+	defer osrm.Close()
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	t.Run("jwt", func(t *testing.T) {
 		secret := hex(32)
 		engine := "http://" + freeAddr(t)
-		svc, err := newService(engine, secret, []string{d1}, "1000", slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc, err := newService(engine, secret, photon.URL, osrm.URL, "30.2672,-97.7431", quiet)
 		if err != nil {
 			t.Fatal(err)
 		}
 		integrations := httptest.NewServer(svc)
 		defer integrations.Close()
 		start(t, bin, engine, integrations.URL, secret, src)
-		token := func(claims map[string]any) string {
-			claims["exp"] = time.Now().Add(time.Hour).Unix()
-			return "Bearer " + signHS256([]byte(secret), claims)
-		}
-		ride(t, engine, token(map[string]any{"tid": "default", "roles": []string{"admin"}}),
-			token(map[string]any{"tid": "default", "sub": d1, "actor_type": "Driver"}),
-			token(map[string]any{"tid": "default", "sub": c1, "actor_type": "Customer"}))
+		claims := map[string]any{"tid": "default", "roles": []string{"admin"}, "exp": time.Now().Add(time.Hour).Unix()}
+		ride(t, engine, "Bearer "+signHS256([]byte(secret), claims))
 	})
 	t.Run("dev", func(t *testing.T) {
 		addr := freeAddr(t)
 		engine := "http://" + addr
-		svc, err := newService(engine, "", []string{d1}, "1000", slog.New(slog.NewTextHandler(io.Discard, nil)))
+		svc, err := newService(engine, "", photon.URL, osrm.URL, "", quiet)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,24 +60,56 @@ func TestRide(t *testing.T) {
 		integrations := httptest.NewServer(svc)
 		defer integrations.Close()
 		run(t, engine, bin, "dev", "--listen", addr, "--watch", "0",
-			"--integrations", "Matching="+integrations.URL+",Payments="+integrations.URL, src)
-		ride(t, engine, "Test role=admin", "Test actor=Driver:"+d1, "Test actor=Customer:"+c1)
+			"--integrations", "Geocoder="+integrations.URL+",Routing="+integrations.URL, src)
+		ride(t, engine, "Test role=admin")
 	})
 }
 
-// ride is a ride: the driver d1 is online, the order of the customer c1
-// finds them (Matching) and is paid after the ride (Payments).
-func ride(t *testing.T, engine, admin, driver, customer string) {
-	d1, c1, o1 := "00000000-0000-0000-0000-0000000000d1", "00000000-0000-0000-0000-0000000000c1", "00000000-0000-0000-0000-0000000000a1"
-	call(t, engine, "/api/Driver/"+d1+"/Register", admin, `{"driverName":"John","driverCar":{"plate":"A001AA77","model":"Kia Rio","carClass":"economy"}}`)
-	call(t, engine, "/api/Driver/"+d1+"/GoOnline", driver, `{}`)
-	call(t, engine, "/api/Customer/"+c1+"/SignUp", customer, `{"phoneNumber":"+79990000000"}`)
-	call(t, engine, "/api/Customer/"+c1+"/OrderTaxi", customer,
-		`{"orderId":"`+o1+`","orderRoute":{"from":{"lat":55.75,"lon":37.62},"to":{"lat":55.8,"lon":37.6},"distanceKm":3},"requestedClass":"economy"}`)
-	wait(t, engine, o1, customer, "offered") // Matching answered DriverFound
-	call(t, engine, "/api/Driver/"+d1+"/Accept", driver, `{}`)
-	call(t, engine, "/api/Driver/"+d1+"/FinishRide", driver, `{}`)
-	wait(t, engine, o1, customer, "paid") // Payments answered PaymentCaptured
+// ride books a ride from the Capitol to the airport in economy through the
+// Office as an operator does (the app API: the model API publishes no
+// method yet): 10 miles in 20 minutes at $3 + $1.50 a mile + $0.30 a
+// minute is $24.
+func ride(t *testing.T, engine, admin string) {
+	call(t, engine, "/app/Office/Pricing.Rates/RateCard.Set", admin,
+		`{"target":"economy","args":{"baseFare":"3","perMile":"1.5","perMinute":"0.3","minimumFare":"8"}}`)
+	out := call(t, engine, "/app/Office/Booking.BookRide/Ride.Book", admin,
+		`{"args":{"riderName":"Emma Wilson","riderPhone":"+15125550123","pickupAddress":"Texas Capitol","dropoffAddress":"Airport","vehicleClass":"economy"}}`)
+	var booked struct{ Status, ID string }
+	if err := json.Unmarshal(out, &booked); err != nil || booked.Status != "accepted" || booked.ID == "" {
+		t.Fatalf("Book: %s", out)
+	}
+	req, _ := http.NewRequest(http.MethodGet, engine+"/app/Office/Booking.RideCard?rideId="+booked.ID, nil)
+	req.Header.Set("Authorization", admin)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	var screen struct {
+		Nodes map[string]struct {
+			Data json.RawMessage
+		}
+	}
+	if err := json.Unmarshal(body, &screen); err != nil {
+		t.Fatalf("the ride card: %s", body)
+	}
+	type details struct {
+		Pickup, Dropoff string
+		Miles, Fare     string
+		Minutes         int
+	}
+	var d details
+	for _, n := range screen.Nodes {
+		var x details
+		if json.Unmarshal(n.Data, &x) == nil && x.Pickup != "" {
+			d = x
+		}
+	}
+	if d != (details{Pickup: "Texas State Capitol, 1100 Congress Avenue, Austin, TX", Dropoff: "Austin-Bergstrom International Airport, Presidential Boulevard, Austin, TX",
+		Miles: "10", Fare: "24", Minutes: 20}) {
+		t.Errorf("the ride: %s", body)
+	}
 }
 
 // reasonrd is the path to the engine server; without it the test is skipped.
@@ -95,7 +127,7 @@ func reasonrd(t *testing.T) string {
 	return p
 }
 
-// model is the sources of the taxi model: PILOT_MODEL or .deps/pilot-model
+// model is the sources of the Fareline model: PILOT_MODEL or .deps/pilot-model
 // (make deps: pilot-model at the version of the Makefile, its modules in
 // the module cache).
 func model(t *testing.T) string {
@@ -130,7 +162,7 @@ func start(t *testing.T, bin, engine, integrations, secret, src string) {
 	der, _ := x509.MarshalPKCS8PrivateKey(key)
 	master := make([]byte, 32)
 	_, _ = rand.Read(master)
-	t.Setenv("TAXI_JWT_SECRET", secret)
+	t.Setenv("FARELINE_JWT_SECRET", secret)
 	t.Setenv("REASONR_MASTER_KEY", base64.StdEncoding.EncodeToString(master))
 	t.Setenv("REASONR_INTEGRATIONS_KEY", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})))
 	run(t, engine, bin, "--config", path, "--model", src)
@@ -164,7 +196,7 @@ func run(t *testing.T, engine, bin string, args ...string) {
 	}
 }
 
-func call(t *testing.T, engine, path, auth, body string) {
+func call(t *testing.T, engine, path, auth, body string) []byte {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodPost, engine+path, strings.NewReader(body))
 	req.Header.Set("Authorization", auth)
@@ -173,29 +205,11 @@ func call(t *testing.T, engine, path, auth, body string) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if out, _ := io.ReadAll(resp.Body); resp.StatusCode != http.StatusOK {
+	out, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("%s: %d %s", path, resp.StatusCode, out)
 	}
-}
-
-// wait waits for an order status: the systems' answers arrive asynchronously.
-func wait(t *testing.T, engine, order, auth, status string) {
-	t.Helper()
-	var body []byte
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		req, _ := http.NewRequest(http.MethodGet, engine+"/api/Order/Card?orderId="+order, nil)
-		req.Header.Set("Authorization", auth)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, _ = io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if strings.Contains(string(body), `"status":"`+status+`"`) {
-			return
-		}
-	}
-	t.Fatalf("order %s: want status %s, %s", order, status, body)
+	return out
 }
 
 func freeAddr(t *testing.T) string {

@@ -10,7 +10,12 @@ MODEL ?= v0.3.0
 PILOT_MODEL ?= .deps/pilot-model
 export PILOT_MODEL := $(abspath $(PILOT_MODEL))
 
-.PHONY: all check deps tools fmt-check vet lint test test-race
+# The OpenStreetMap extract of the metro area (BBBike) and the OSRM image
+# that prepares its routing graph (make map, compose.yaml).
+MAP_URL ?= https://download.bbbike.org/osm/bbbike/Austin/Austin.osm.pbf
+OSRM ?= ghcr.io/project-osrm/osrm-backend:v5.27.1
+
+.PHONY: all check deps tools fmt-check vet lint test test-race map
 
 all: check
 
@@ -41,3 +46,11 @@ test:
 
 test-race:
 	cd src && $(GO) test -race -count=1 ./...
+
+# The routing graph of the metro area in data/ for compose.yaml.
+map:
+	mkdir -p data
+	curl -fL -o data/austin.osm.pbf $(MAP_URL)
+	docker run --rm -v "$(CURDIR)/data:/data" $(OSRM) osrm-extract -p /opt/car.lua /data/austin.osm.pbf
+	docker run --rm -v "$(CURDIR)/data:/data" $(OSRM) osrm-partition /data/austin.osrm
+	docker run --rm -v "$(CURDIR)/data:/data" $(OSRM) osrm-customize /data/austin.osrm

@@ -1,11 +1,12 @@
-# The taxi model with real integrations: Matching and Payments are the
-# taxi-integrations service (this directory), no fakes. Storage is in process memory,
-# sign-in is JWT (HS256, a secret shared with the service; in production — an IdP).
+# The Fareline model with real integrations: Geocoder and Routing are the
+# fareline-integrations service (this directory), no fakes. Storage is in
+# process memory, sign-in is JWT (HS256, a secret shared with the service;
+# in production — an IdP).
 #
-#   export TAXI_JWT_SECRET=$(openssl rand -hex 32) REASONR_MASTER_KEY=$(openssl rand -base64 32)
+#   export FARELINE_JWT_SECRET=$(openssl rand -hex 32) REASONR_MASTER_KEY=$(openssl rand -base64 32)
 #   export REASONR_INTEGRATIONS_KEY="$(openssl ecparam -name prime256v1 -genkey | openssl pkcs8 -topk8 -nocrypt)"
 #   reasonrd --config engine.yaml --model .deps/pilot-model/src &
-#   go run . --engine http://localhost:8080 --drivers <Driver.Id>
+#   (cd src && go run . --engine http://localhost:8080)
 engine: stateless
 
 stores:
@@ -19,7 +20,7 @@ projections:
 integrations:
   workers: 8
   retry: { initial: 200ms, multiplier: 2, max_interval: 5s, max_elapsed: 5m }
-  auth: { key_env: REASONR_INTEGRATIONS_KEY, kid: taxi-1 }   # signing the engine's requests (ES256)
+  auth: { key_env: REASONR_INTEGRATIONS_KEY, kid: fareline-1 }   # signing the engine's requests and queries (ES256)
   default: { type: http, url: http://localhost:8090, timeout: 5s }
 
 notifications:
@@ -33,14 +34,13 @@ ingress:
 
 auth:
   - type: jwt
-    secret_env: TAXI_JWT_SECRET
+    secret_env: FARELINE_JWT_SECRET
     tenant: { claim: tid, any: "*" }     # the systems' token is for every tenant: the answer's tenant is in X-Reasonr-Tenant
     actor:  { claim: sub, type: { claim: actor_type } }
     roles:  { claim: roles }
 
 tenants:
   default: {}
-  acme: { extension: acme }
 
 crypto:
   kms: { type: local, key_env: REASONR_MASTER_KEY }

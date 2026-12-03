@@ -1,3 +1,3 @@
-module example.com/taxi/integrations
+module example.com/fareline/integrations
 
 go 1.27.4

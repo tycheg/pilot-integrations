@@ -1,4 +1,5 @@
-/bin/
-*.test
 *.out
+*.test
 /.deps/
+/bin/
+/data/

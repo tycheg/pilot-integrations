@@ -1,0 +1,30 @@
+# The map of the Austin metro area for fareline-integrations: routes on OSRM
+# over the OpenStreetMap extract (make map prepares data/), addresses on
+# Photon with the US index (downloaded on its first start), and the service.
+#
+#   make map                 # the extract and the OSRM graph in data/
+#   docker compose up -d     # OSRM :5000, Photon :2322, the service :8090
+#   reasonrd dev --integrations Geocoder=http://localhost:8090,Routing=http://localhost:8090 .deps/pilot-model/src
+name: fareline-map
+
+services:
+  osrm:
+    image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    command: osrm-routed --algorithm mld /data/austin.osrm
+    volumes: ["./data:/data:ro"]
+    ports: ["5000:5000"]
+
+  photon:
+    image: rtuszik/photon-docker:latest
+    environment: { REGION: us }
+    volumes: ["photon:/photon/data"]
+    ports: ["2322:2322"]
+
+  integrations:
+    build: src
+    command: ["--engine", "http://host.docker.internal:8080", "--photon", "http://photon:2322", "--osrm", "http://osrm:5000", "--test-auth"]
+    ports: ["8090:8090"]
+    depends_on: [osrm, photon]
+
+volumes:
+  photon: {}
