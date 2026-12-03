@@ -11,14 +11,14 @@ import (
 	"strings"
 )
 
-// Place is an address and its point: Booking.Place of the model.
+// Place is an address and its point: Geo.Place of the model.
 type Place struct {
 	Label string  `json:"label"`
 	Lat   float64 `json:"lat"`
 	Lon   float64 `json:"lon"`
 }
 
-// Route is a route's length and time: Booking.Route of the model.
+// Route is a route's length and time: Geo.Route of the model.
 type Route struct {
 	Meters  int `json:"meters"`
 	Seconds int `json:"seconds"`
