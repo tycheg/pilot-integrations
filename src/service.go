@@ -34,7 +34,9 @@ type QueryHandler func(ctx context.Context, body []byte) (any, error)
 //     (202) and runs in the background; the answer is a model API command
 //     with the system's token;
 //   - POST /queries/{System}/{query}: an external query, answered at once
-//     in JSON (compiler plan 0026).
+//     in JSON (compiler plan 0026);
+//
+// and, with Stripe's signature, POST /stripe/webhook: Stripe's events.
 type Service struct {
 	Engine string // the engine API address
 	Secret []byte // the shared secret of the engine's auth: jwt — signing system tokens
@@ -44,7 +46,10 @@ type Service struct {
 	Roles    map[string]string       // system → its role in the model
 	Handlers map[string]Handler      // "System/request" → handler
 	Queries  map[string]QueryHandler // "System/query" → handler
-	Log      *slog.Logger
+	// WebhookSecret checks the Stripe events of POST /stripe/webhook (the
+	// endpoint's signing secret); empty — the events are refused.
+	WebhookSecret string
+	Log           *slog.Logger
 
 	once   sync.Once
 	keys   *keys
@@ -63,6 +68,7 @@ func (s *Service) init() {
 		s.mux = http.NewServeMux()
 		s.mux.HandleFunc("POST /requests/{system}/{request}", s.request)
 		s.mux.HandleFunc("POST /queries/{system}/{query}", s.query)
+		s.mux.HandleFunc("POST /stripe/webhook", s.webhook)
 		s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	})
 }
@@ -103,7 +109,7 @@ func (s *Service) request(w http.ResponseWriter, r *http.Request) {
 	if dup {
 		return
 	}
-	go s.run(system, name, tenant, h, body)
+	go s.run(system, name, tenant, key, h, body)
 }
 
 // query answers an external query of the engine: its JWT is the engine's,
@@ -141,12 +147,23 @@ func (s *Service) query(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(out)
 }
 
-// run runs a request and sends the answer; an answer the engine did not
-// accept because of a fault is repeated.
-func (s *Service) run(system, name, tenant string, h Handler, body []byte) {
+// request is what a handler knows of the engine's request: the tenant the
+// answer goes to and the request's key, the same for all attempts.
+type request struct{ tenant, key string }
+
+type requestKey struct{}
+
+// requestOf is the engine request a handler runs.
+func requestOf(ctx context.Context) request {
+	r, _ := ctx.Value(requestKey{}).(request)
+	return r
+}
+
+// run runs a request and sends the answer.
+func (s *Service) run(system, name, tenant, key string, h Handler, body []byte) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	reply, err := h(ctx, body)
+	reply, err := h(context.WithValue(ctx, requestKey{}, request{tenant: tenant, key: key}), body)
 	if err != nil {
 		s.Log.Error("the request did not run", "system", system, "request", name, "err", err)
 		return
@@ -154,6 +171,14 @@ func (s *Service) run(system, name, tenant string, h Handler, body []byte) {
 	if reply == nil {
 		return
 	}
+	s.answer(system, tenant, reply)
+}
+
+// answer sends a system's answer to the model; an answer the engine did
+// not accept because of a fault is repeated.
+func (s *Service) answer(system, tenant string, reply *Reply) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
 	for attempt := 1; ; attempt++ {
 		status, out, err := s.send(ctx, system, tenant, reply)
 		switch {
